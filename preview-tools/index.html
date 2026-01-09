@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LVGL Preview</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background: #1a1a2e;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            color: #eee;
+        }
+        h1 { margin-bottom: 20px; font-weight: 300; color: #00d4ff; }
+        #canvas-container {
+            border: 2px solid #00d4ff;
+            border-radius: 8px;
+            overflow: hidden;
+            box-shadow: 0 0 30px rgba(0, 212, 255, 0.3);
+        }
+        #canvas { display: block; }
+        .status {
+            margin-top: 20px;
+            padding: 10px 20px;
+            background: #16213e;
+            border-radius: 4px;
+            font-size: 14px;
+        }
+        .status.loading { color: #ffd700; }
+        .status.ready { color: #00ff88; }
+        .status.error { color: #ff4444; }
+    </style>
+</head>
+<body>
+    <h1 id="title">LVGL Preview</h1>
+    <div id="canvas-container">
+        <canvas id="canvas"></canvas>
+    </div>
+    <div id="status" class="status loading">Loading...</div>
+
+    <script>
+        (async function() {
+            const status = document.getElementById('status');
+            const title = document.getElementById('title');
+            const canvas = document.getElementById('canvas');
+
+            try {
+                status.textContent = 'Reading project configuration...';
+                const projectXml = await fetch('./project.xml').then(r => r.text());
+                const parser = new DOMParser();
+                const doc = parser.parseFromString(projectXml, 'text/xml');
+
+                const projectName = doc.querySelector('project').getAttribute('name');
+                const display = doc.querySelector('display');
+                const width = parseInt(display.getAttribute('width'), 10);
+                const height = parseInt(display.getAttribute('height'), 10);
+
+                title.textContent = projectName.replace(/_/g, ' ').replace(/\bui\b/i, '').trim() || 'LVGL Preview';
+                document.title = title.textContent;
+                canvas.width = width;
+                canvas.height = height;
+
+                status.textContent = 'Loading WASM runtime...';
+                const script = document.createElement('script');
+                script.src = './preview-bin/lved-runtime.js';
+                script.onload = () => initLVGL(projectName, width, height);
+                script.onerror = () => showError('Failed to load lved-runtime.js');
+                document.body.appendChild(script);
+
+            } catch (e) {
+                showError('Failed to read project.xml: ' + e.message);
+            }
+
+            async function initLVGL(projectName, width, height) {
+                try {
+                    status.textContent = 'Initializing WebAssembly...';
+
+                    const Module = {
+                        canvas: canvas,
+                        print: (t) => console.log('[LVGL]', t),
+                        printErr: (t) => console.error('[LVGL Error]', t),
+                        locateFile: (path) => './preview-bin/' + path
+                    };
+
+                    const module = await createModule(Module);
+
+                    const origQuerySelector = document.querySelector.bind(document);
+                    document.querySelector = (sel) => (!sel || sel === '') ? canvas : origQuerySelector(sel);
+
+                    status.textContent = 'Initializing LVGL...';
+                    module._lvrt_initialize(width, height);
+
+                    const initFn = module['_' + projectName + '_init'];
+                    if (initFn) {
+                        initFn(0);
+                    } else {
+                        throw new Error('Init function _' + projectName + '_init not found');
+                    }
+
+                    status.textContent = 'LVGL Ready!';
+                    status.className = 'status ready';
+
+                    (function render() {
+                        module._lvrt_refresh();
+                        requestAnimationFrame(render);
+                    })();
+
+                } catch (e) {
+                    showError(e.message);
+                }
+            }
+
+            function showError(msg) {
+                console.error(msg);
+                status.textContent = 'Error: ' + msg;
+                status.className = 'status error';
+            }
+        })();
+    </script>
+</body>
+</html>
